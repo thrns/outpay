@@ -52,6 +52,12 @@ Use the actual Railway service names in the reference expressions if the add-ons
 renamed. Do not use `DATABASE_PUBLIC_URL`, a Postgres TCP proxy URL, or a Redis TCP
 proxy URL for application-to-database traffic.
 
+To rotate any of these credentials in production, follow
+[`docs/runbooks/secret-rotation.md`](docs/runbooks/secret-rotation.md) rather than
+changing values ad hoc — several of them (in particular
+`MERCHANT_WEBHOOK_SECRET_ENCRYPTION_KEY`) require a coordinated data migration and
+multi-service rollout, not just a variable update.
+
 ### `outpay-web`
 
 Required application variables:

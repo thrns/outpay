@@ -13,11 +13,14 @@ import {
 } from "@/lib/database/client";
 import { logger, setRequestMerchantId } from "@/lib/logging/logger";
 import { enqueueMerchantWebhookJob } from "@/lib/queues/jobs";
-import { isAllowedLogoContentType } from "@/lib/storage/logo-policy";
+import {
+  isAllowedLogoContentType,
+  matchesDeclaredLogoSignature,
+} from "@/lib/storage/logo-policy";
 import {
   deleteObject,
   getObject,
-  TIGRIS_BUCKET_NAME,
+  getTigrisBucketName,
   uploadObject,
 } from "@/lib/storage/tigris";
 import {
@@ -3995,6 +3998,12 @@ export async function uploadStoreLogo(input: {
     );
   }
 
+  if (!matchesDeclaredLogoSignature(input.buffer, input.contentType)) {
+    throw new Error(
+      "The uploaded file does not match its declared image type. Re-export the logo and try again.",
+    );
+  }
+
   const context = await getMerchantContext();
   const assetId = randomUUID();
   const storagePath = `merchant-logos/${assetId}`;
@@ -4044,7 +4053,7 @@ export async function uploadStoreLogo(input: {
           values (
             ${assetId}::uuid,
             ${context.merchant.merchantId}::uuid,
-            ${TIGRIS_BUCKET_NAME},
+            ${getTigrisBucketName()},
             ${storagePath},
             ${input.contentType},
             ${input.buffer.length},

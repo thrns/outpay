@@ -3,7 +3,7 @@
  */
 
 import { toNextJsHandler } from "better-auth/next-js";
-import { auth } from "@/lib/auth";
+import { getAuth } from "@/lib/auth";
 import { createJsonAuthRequest } from "@/lib/auth/request";
 import {
   applyServerLegalAcceptance,
@@ -20,8 +20,26 @@ import {
   RATE_LIMIT_POLICIES,
 } from "@/lib/security/rate-limit";
 
-const authHandlers = toNextJsHandler(auth);
+let cachedAuthHandlers: ReturnType<typeof toNextJsHandler> | undefined;
 const SIGNUP_PATH_SUFFIX = "/sign-up/email";
+
+/**
+ * Lazily builds the Better Auth Next.js handlers on first request.
+ *
+ * Deferred rather than computed at module scope so `next build`'s page-data
+ * collection phase (which imports this module without a real runtime
+ * environment) does not require Better Auth's configuration secrets.
+ *
+ * Returns:
+ * - The cached Better Auth Next.js handler set.
+ */
+function getAuthHandlers() {
+  if (!cachedAuthHandlers) {
+    cachedAuthHandlers = toNextJsHandler(getAuth());
+  }
+
+  return cachedAuthHandlers;
+}
 
 type AuthPayload = Record<string, unknown>;
 
@@ -129,13 +147,18 @@ async function maybeRateLimitAuthPost(request: Request) {
   return null;
 }
 
-export const DELETE = withRequestLogging(
-  "/api/auth DELETE",
-  authHandlers.DELETE,
+export const DELETE = withRequestLogging("/api/auth DELETE", (request) =>
+  getAuthHandlers().DELETE(request),
 );
-export const GET = withRequestLogging("/api/auth GET", authHandlers.GET);
-export const PATCH = withRequestLogging("/api/auth PATCH", authHandlers.PATCH);
-export const PUT = withRequestLogging("/api/auth PUT", authHandlers.PUT);
+export const GET = withRequestLogging("/api/auth GET", (request) =>
+  getAuthHandlers().GET(request),
+);
+export const PATCH = withRequestLogging("/api/auth PATCH", (request) =>
+  getAuthHandlers().PATCH(request),
+);
+export const PUT = withRequestLogging("/api/auth PUT", (request) =>
+  getAuthHandlers().PUT(request),
+);
 
 async function handleAuthPost(request: Request) {
   const rateLimitedResponse = await maybeRateLimitAuthPost(request);
@@ -145,7 +168,7 @@ async function handleAuthPost(request: Request) {
   }
 
   if (!new URL(request.url).pathname.endsWith(SIGNUP_PATH_SUFFIX)) {
-    return authHandlers.POST(request);
+    return getAuthHandlers().POST(request);
   }
 
   const payload = await readAuthPayload(request);
@@ -162,7 +185,7 @@ async function handleAuthPost(request: Request) {
     );
   }
 
-  return authHandlers.POST(
+  return getAuthHandlers().POST(
     createJsonAuthRequest(request, applyServerLegalAcceptance(payload)),
   );
 }

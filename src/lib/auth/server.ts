@@ -4,7 +4,7 @@
  */
 
 import { headers } from "next/headers";
-import { auth } from "@/lib/auth";
+import { getAuth } from "@/lib/auth";
 
 /**
  * Returns the current Better Auth session for the active request.
@@ -14,7 +14,14 @@ import { auth } from "@/lib/auth";
  * - `null` when the request is unauthenticated.
  */
 export async function getServerSession() {
-  return auth.api.getSession({
-    headers: await headers(),
+  // Await headers() first: it's the dynamic API that signals to Next.js
+  // that this render can't be statically prerendered. Calling getAuth()
+  // (which throws if BETTER_AUTH_SECRET is unset) before that signal fires
+  // would surface as a real build failure during static-shell generation
+  // instead of a clean bail-out to dynamic rendering.
+  const requestHeaders = await headers();
+
+  return getAuth().api.getSession({
+    headers: requestHeaders,
   });
 }

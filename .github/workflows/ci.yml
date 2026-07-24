@@ -47,15 +47,15 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.14
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Lint
         run: bun run lint
@@ -74,3 +74,32 @@ jobs:
 
       - name: Build
         run: bun run build
+
+      - name: Build container image
+        run: docker build -t outpay-ci-image .
+
+      - name: Verify no secrets are baked into the container image
+        # Regression guard for the Dockerfile secret-handling fix: the image
+        # must build without any --build-arg and must never carry a
+        # secret-shaped environment variable in its layer history or final
+        # config. If this step fails, something reintroduced an ARG/ENV pair
+        # for a credential instead of relying on Railway's runtime injection.
+        run: |
+          set -euo pipefail
+
+          SECRET_VAR_PATTERN='DATABASE_URL|DATABASE_PUBLIC_URL|PGPASSWORD|POSTGRES_PASSWORD|BETTER_AUTH_SECRET|ALCHEMY_BASE_RPC_URL|ALCHEMY_WEBHOOK_SIGNING_KEY|ALCHEMY_AUTH_TOKEN|CHAINSTACK_BASE_RPC_URL|MERCHANT_WEBHOOK_SECRET_ENCRYPTION_KEY|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|RESEND_API_KEY|OUTPAY_SECRET_KEY|OUTPAY_TEST_SECRET_KEY|OUTPAY_LIVE_SECRET_KEY|OUTPAY_WEBHOOK_SIGNING_SECRET|OUTPAY_ALERT_WEBHOOK_URL'
+
+          echo "Checking image layer history..."
+          if docker history --no-trunc outpay-ci-image | grep -E "$SECRET_VAR_PATTERN"; then
+            echo "::error::Found a secret-shaped variable name in the image layer history. A build ARG/ENV for a credential was likely reintroduced into the Dockerfile."
+            exit 1
+          fi
+
+          echo "Checking final image Config.Env..."
+          IMAGE_ENV="$(docker inspect outpay-ci-image --format='{{range .Config.Env}}{{println .}}{{end}}')"
+          if echo "$IMAGE_ENV" | grep -E "^($SECRET_VAR_PATTERN)="; then
+            echo "::error::Found a secret-shaped environment variable baked into the final image config. Secrets must only be injected at container runtime."
+            exit 1
+          fi
+
+          echo "No secret-shaped variables found in the image."

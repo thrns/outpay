@@ -12,30 +12,67 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 
-const ENDPOINT = process.env.AWS_ENDPOINT_URL_S3?.trim();
-const BUCKET_NAME = process.env.TIGRIS_BUCKET_NAME?.trim();
-const ACCESS_KEY_ID = process.env.AWS_ACCESS_KEY_ID?.trim();
-const SECRET_ACCESS_KEY = process.env.AWS_SECRET_ACCESS_KEY?.trim();
-
-if (!ENDPOINT || !BUCKET_NAME || !ACCESS_KEY_ID || !SECRET_ACCESS_KEY) {
-  throw new Error(
-    "Tigris object storage is not configured. Set AWS_ENDPOINT_URL_S3, TIGRIS_BUCKET_NAME, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY.",
-  );
-}
-
-export const TIGRIS_BUCKET_NAME = BUCKET_NAME;
 export { ALLOWED_LOGO_CONTENT_TYPES } from "./logo-policy";
 
 export const LOGO_MAX_BYTES = 5 * 1024 * 1024;
 
-const s3Client = new S3Client({
-  region: process.env.AWS_REGION?.trim() || "auto",
-  endpoint: ENDPOINT,
-  credentials: {
-    accessKeyId: ACCESS_KEY_ID,
-    secretAccessKey: SECRET_ACCESS_KEY,
-  },
-});
+interface TigrisConfig {
+  bucketName: string;
+  client: S3Client;
+}
+
+let cachedConfig: TigrisConfig | undefined;
+
+/**
+ * Lazily builds and caches the Tigris/S3 client and bucket name.
+ *
+ * Deferred rather than read at module load so `next build`'s page-data
+ * collection phase (which imports every route module, including this one
+ * transitively, without a real runtime environment) does not require Tigris
+ * credentials to be present. Configuration is validated once, on first
+ * actual use at request time.
+ *
+ * Throws:
+ * - `Error` when any required Tigris environment variable is missing.
+ */
+function getTigrisConfig(): TigrisConfig {
+  if (cachedConfig) {
+    return cachedConfig;
+  }
+
+  const endpoint = process.env.AWS_ENDPOINT_URL_S3?.trim();
+  const bucketName = process.env.TIGRIS_BUCKET_NAME?.trim();
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim();
+
+  if (!endpoint || !bucketName || !accessKeyId || !secretAccessKey) {
+    throw new Error(
+      "Tigris object storage is not configured. Set AWS_ENDPOINT_URL_S3, TIGRIS_BUCKET_NAME, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY.",
+    );
+  }
+
+  cachedConfig = {
+    bucketName,
+    client: new S3Client({
+      region: process.env.AWS_REGION?.trim() || "auto",
+      endpoint,
+      credentials: {
+        accessKeyId,
+        secretAccessKey,
+      },
+    }),
+  };
+
+  return cachedConfig;
+}
+
+/**
+ * Returns the configured Tigris bucket name, validating configuration on
+ * first use.
+ */
+export function getTigrisBucketName(): string {
+  return getTigrisConfig().bucketName;
+}
 
 /**
  * Uploads an object to the configured bucket under the given key.
@@ -50,10 +87,12 @@ export async function uploadObject(params: {
   contentType: string;
   key: string;
 }): Promise<void> {
-  await s3Client.send(
+  const { bucketName, client } = getTigrisConfig();
+
+  await client.send(
     new PutObjectCommand({
       Body: params.buffer,
-      Bucket: BUCKET_NAME,
+      Bucket: bucketName,
       CacheControl: "public, max-age=31536000, immutable",
       ContentType: params.contentType,
       Key: params.key,
@@ -75,9 +114,11 @@ export async function uploadObject(params: {
  *   whether the operation can safely continue without cleanup.
  */
 export async function deleteObject(params: { key: string }): Promise<void> {
-  await s3Client.send(
+  const { bucketName, client } = getTigrisConfig();
+
+  await client.send(
     new DeleteObjectCommand({
-      Bucket: BUCKET_NAME,
+      Bucket: bucketName,
       Key: params.key,
     }),
   );
@@ -95,10 +136,12 @@ export async function deleteObject(params: { key: string }): Promise<void> {
 export async function getObject(params: {
   key: string;
 }): Promise<{ buffer: Uint8Array; contentType: string } | null> {
+  const { bucketName, client } = getTigrisConfig();
+
   try {
-    const object = await s3Client.send(
+    const object = await client.send(
       new GetObjectCommand({
-        Bucket: BUCKET_NAME,
+        Bucket: bucketName,
         Key: params.key,
       }),
     );

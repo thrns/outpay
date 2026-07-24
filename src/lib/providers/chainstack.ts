@@ -6,31 +6,55 @@
 
 import { parseRetryAfterMs } from "./retry-after";
 
-const CHAINSTACK_BASE_RPC_URL = process.env.CHAINSTACK_BASE_RPC_URL?.trim();
-const CHAINSTACK_RPC_TIMEOUT_MS = Number.parseInt(
-  process.env.RPC_TIMEOUT_MS?.trim() || "8000",
-  10,
-);
-
-if (!CHAINSTACK_BASE_RPC_URL) {
-  throw new Error("Chainstack is not configured. Set CHAINSTACK_BASE_RPC_URL.");
+interface ChainstackConfig {
+  baseRpcUrl: string;
+  rpcTimeoutMs: number;
 }
 
-if (!URL.canParse(CHAINSTACK_BASE_RPC_URL)) {
-  throw new Error("CHAINSTACK_BASE_RPC_URL must be a valid absolute URL.");
-}
+let cachedChainstackConfig: ChainstackConfig | undefined;
 
-if (
-  !Number.isInteger(CHAINSTACK_RPC_TIMEOUT_MS) ||
-  CHAINSTACK_RPC_TIMEOUT_MS <= 0
-) {
-  throw new Error("RPC_TIMEOUT_MS must be a positive integer.");
-}
+/**
+ * Lazily validates and caches the Chainstack RPC configuration.
+ *
+ * Deferred rather than read at module load so `next build`'s page-data
+ * collection phase (which imports every route module, including this one
+ * transitively, without a real runtime environment) does not require
+ * `CHAINSTACK_BASE_RPC_URL` to be present. Configuration is validated once,
+ * on first actual RPC call at request/worker-startup time.
+ *
+ * Throws:
+ * - `Error` when `CHAINSTACK_BASE_RPC_URL`/`RPC_TIMEOUT_MS` are missing or
+ *   malformed.
+ */
+function getChainstackConfig(): ChainstackConfig {
+  if (cachedChainstackConfig) {
+    return cachedChainstackConfig;
+  }
 
-const CHAINSTACK_CONFIG = {
-  baseRpcUrl: CHAINSTACK_BASE_RPC_URL,
-  rpcTimeoutMs: CHAINSTACK_RPC_TIMEOUT_MS,
-} as const;
+  const baseRpcUrl = process.env.CHAINSTACK_BASE_RPC_URL?.trim();
+  const rpcTimeoutMs = Number.parseInt(
+    process.env.RPC_TIMEOUT_MS?.trim() || "8000",
+    10,
+  );
+
+  if (!baseRpcUrl) {
+    throw new Error(
+      "Chainstack is not configured. Set CHAINSTACK_BASE_RPC_URL.",
+    );
+  }
+
+  if (!URL.canParse(baseRpcUrl)) {
+    throw new Error("CHAINSTACK_BASE_RPC_URL must be a valid absolute URL.");
+  }
+
+  if (!Number.isInteger(rpcTimeoutMs) || rpcTimeoutMs <= 0) {
+    throw new Error("RPC_TIMEOUT_MS must be a positive integer.");
+  }
+
+  cachedChainstackConfig = { baseRpcUrl, rpcTimeoutMs };
+
+  return cachedChainstackConfig;
+}
 
 interface JsonRpcErrorPayload {
   code: number;
@@ -91,7 +115,8 @@ export async function chainstackRpcRequest<T>(
   method: string,
   params: readonly unknown[] = [],
 ): Promise<T> {
-  const response = await fetch(CHAINSTACK_CONFIG.baseRpcUrl, {
+  const chainstackConfig = getChainstackConfig();
+  const response = await fetch(chainstackConfig.baseRpcUrl, {
     body: JSON.stringify({
       id: Date.now(),
       jsonrpc: "2.0",
@@ -102,7 +127,7 @@ export async function chainstackRpcRequest<T>(
       "content-type": "application/json",
     },
     method: "POST",
-    signal: AbortSignal.timeout(CHAINSTACK_CONFIG.rpcTimeoutMs),
+    signal: AbortSignal.timeout(chainstackConfig.rpcTimeoutMs),
   });
 
   if (!response.ok) {

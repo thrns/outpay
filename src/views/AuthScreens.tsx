@@ -83,6 +83,37 @@ function buildSignupName(email: string) {
 }
 
 /**
+ * Returns the first actionable validation message for the signup form.
+ *
+ * Parameters:
+ * - email: Email address entered by the prospective merchant.
+ * - password: Password entered by the prospective merchant.
+ * - legalAccepted: Whether both linked legal documents were accepted.
+ *
+ * Returns:
+ * - A user-facing validation message, or `null` when the form can be submitted.
+ */
+function getSignupValidationMessage(
+  email: string,
+  password: string,
+  legalAccepted: boolean,
+) {
+  if (!email.trim()) {
+    return "Enter your email address.";
+  }
+
+  if (password.length < 8) {
+    return "Your password must be at least 8 characters.";
+  }
+
+  if (!legalAccepted) {
+    return "Accept the Terms of Service and Privacy Policy before signing up.";
+  }
+
+  return null;
+}
+
+/**
  * Normalizes post-auth redirects so only in-app relative paths are honored.
  *
  * Parameters:
@@ -351,6 +382,18 @@ export function SignupScreen({ returnTo }: { returnTo?: string | null }) {
   const toast = useToast();
 
   const submitSignup = () => {
+    const validationMessage = getSignupValidationMessage(
+      email,
+      password,
+      legalAccepted,
+    );
+
+    if (validationMessage) {
+      setErrorMessage(validationMessage);
+      toast.error(validationMessage);
+      return;
+    }
+
     startTransition(async () => {
       setErrorMessage(null);
 
@@ -462,12 +505,7 @@ export function SignupScreen({ returnTo }: { returnTo?: string | null }) {
               variant="primary"
               size="medium"
               block
-              disabled={
-                !email.trim() ||
-                password.length < 8 ||
-                !legalAccepted ||
-                isPending
-              }
+              disabled={isPending}
               onClick={submitSignup}
             >
               {isPending ? "Creating account..." : "Sign up"}

@@ -18,6 +18,7 @@ import {
   verifyWebhookSignature,
 } from "@/lib/providers/alchemy";
 import { enqueueChainEventJob } from "@/lib/queues/jobs";
+import { getClientIp } from "@/lib/security/client-ip";
 import { formatValidationDetails } from "@/lib/validation/http";
 import { alchemyWebhookPayloadSchema } from "@/lib/validation/routes";
 
@@ -45,7 +46,7 @@ async function receiveAlchemyWebhook(request: Request) {
   const startedAt = performance.now();
   const rawBody = await request.text();
   const signatureHeader = request.headers.get("x-alchemy-signature");
-  const sourceIp = readSourceIp(request);
+  const sourceIp = getClientIp(request);
 
   if (!consumeRateLimitToken(sourceIp)) {
     logAlchemyWebhook("warn", "Alchemy webhook rate limit exceeded", {
@@ -272,25 +273,6 @@ function pruneOldRateLimitBuckets(now: number): void {
       rateLimitBuckets.delete(key);
     }
   }
-}
-
-/**
- * Reads a best-effort source IP identifier from common proxy headers.
- *
- * Parameters:
- * - request: Incoming route request.
- *
- * Returns:
- * - Source IP string used for logging and rate limiting.
- */
-function readSourceIp(request: Request): string {
-  const forwardedFor = request.headers.get("x-forwarded-for");
-
-  if (forwardedFor) {
-    return forwardedFor.split(",")[0]?.trim() || "unknown";
-  }
-
-  return request.headers.get("cf-connecting-ip")?.trim() || "unknown";
 }
 
 /**

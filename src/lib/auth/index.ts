@@ -19,39 +19,16 @@ import {
 import { sendResetPasswordEmail } from "@/lib/email/send";
 import { logger } from "@/lib/logging/logger";
 
-const AUTH_BASE_URL =
-  process.env.BETTER_AUTH_URL?.trim() ||
-  process.env.APP_BASE_URL?.trim() ||
-  "http://localhost:3000";
-const AUTH_ORIGIN = new URL(AUTH_BASE_URL).origin;
-
-const AUTH_SECRET = process.env.BETTER_AUTH_SECRET?.trim();
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim();
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET?.trim();
-
 // Railway's public edge forwards the client address in X-Real-IP. Keep the
 // standard X-Forwarded-For fallback for local reverse proxies, but do not
 // configure a broad trusted-proxy range: Better Auth safely validates a
 // single-value header without one, while an unbounded proxy range would allow
 // callers to influence their own rate-limit bucket.
+//
+// This order (x-real-ip trusted first) matches the shared `getClientIp`
+// helper in `@/lib/security/client-ip`, which the rest of the app uses for
+// rate-limit and logging IP resolution.
 const BETTER_AUTH_IP_ADDRESS_HEADERS = ["x-real-ip", "x-forwarded-for"];
-
-if (!AUTH_SECRET) {
-  throw new Error(
-    "Better Auth secret is missing. Set BETTER_AUTH_SECRET in your environment.",
-  );
-}
-
-const authPool = new Pool({
-  connectionString: getPrimaryDatabaseConnectionCandidate().url,
-  max: getAuthPoolMax(),
-});
-
-const authDatabase = new Kysely({
-  dialect: new PostgresDialect({
-    pool: authPool,
-  }),
-});
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -324,102 +301,166 @@ async function markLastLogin(userId: string): Promise<void> {
   }
 }
 
-export const auth = betterAuth({
-  advanced: {
-    ipAddress: {
-      ipAddressHeaders: BETTER_AUTH_IP_ADDRESS_HEADERS,
+/**
+ * Builds a fresh Better Auth instance from the current environment.
+ *
+ * Not exported directly — call `getAuth()` instead, which caches this
+ * construction as a per-process singleton.
+ *
+ * Throws:
+ * - `Error` when `BETTER_AUTH_SECRET` is not configured.
+ */
+function buildAuth() {
+  const AUTH_BASE_URL =
+    process.env.BETTER_AUTH_URL?.trim() ||
+    process.env.APP_BASE_URL?.trim() ||
+    "http://localhost:3000";
+  const AUTH_ORIGIN = new URL(AUTH_BASE_URL).origin;
+
+  const AUTH_SECRET = process.env.BETTER_AUTH_SECRET?.trim();
+  const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim();
+  const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET?.trim();
+
+  if (!AUTH_SECRET) {
+    throw new Error(
+      "Better Auth secret is missing. Set BETTER_AUTH_SECRET in your environment.",
+    );
+  }
+
+  const authPool = new Pool({
+    connectionString: getPrimaryDatabaseConnectionCandidate().url,
+    max: getAuthPoolMax(),
+  });
+
+  const authDatabase = new Kysely({
+    dialect: new PostgresDialect({
+      pool: authPool,
+    }),
+  });
+
+  return betterAuth({
+    advanced: {
+      ipAddress: {
+        ipAddressHeaders: BETTER_AUTH_IP_ADDRESS_HEADERS,
+      },
     },
-  },
-  baseURL: AUTH_BASE_URL,
-  database: {
-    db: authDatabase,
-    generateId: "uuid",
-    type: "postgres",
-  },
-  user: {
-    additionalFields: {
-      privacyAcceptedAt: {
-        fieldName: "privacy_accepted_at",
-        input: true,
-        required: false,
-        returned: false,
-        type: "date",
-      },
-      termsAcceptedAt: {
-        fieldName: "terms_accepted_at",
-        input: true,
-        required: false,
-        returned: false,
-        type: "date",
-      },
-    },
-  },
-  databaseHooks: {
-    session: {
-      create: {
-        after: async (session) => {
-          await markLastLogin(session.userId);
-        },
-      },
+    baseURL: AUTH_BASE_URL,
+    database: {
+      db: authDatabase,
+      generateId: "uuid",
+      type: "postgres",
     },
     user: {
-      create: {
-        after: async (user) => {
-          await upsertProfileCompatibilityRecord({
-            email: user.email,
-            image: user.image,
-            name: user.name,
-            privacyAcceptedAt: normalizeLegalAcceptanceTimestamp(
-              user.privacyAcceptedAt,
-            ),
-            termsAcceptedAt: normalizeLegalAcceptanceTimestamp(
-              user.termsAcceptedAt,
-            ),
-            userId: user.id,
-          });
+      additionalFields: {
+        privacyAcceptedAt: {
+          fieldName: "privacy_accepted_at",
+          input: true,
+          required: false,
+          returned: false,
+          type: "date",
         },
-      },
-      update: {
-        after: async (user) => {
-          await upsertProfileCompatibilityRecord({
-            email: user.email,
-            image: user.image,
-            name: user.name,
-            userId: user.id,
-          });
+        termsAcceptedAt: {
+          fieldName: "terms_accepted_at",
+          input: true,
+          required: false,
+          returned: false,
+          type: "date",
         },
       },
     },
-  },
-  emailAndPassword: {
-    enabled: true,
-    minPasswordLength: 8,
-    resetPasswordTokenExpiresIn: 60 * 60,
-    sendResetPassword: async ({ user, url }) => {
-      try {
-        await sendResetPasswordEmail({
-          email: user.email,
-          name: user.name,
-          url,
-        });
-      } catch (error) {
-        // Better Auth keeps the response generic for unknown and known emails;
-        // preserve that contract while recording delivery failures for ops.
-        logger.error({ err: error }, "Password reset email delivery failed");
-        throw error;
-      }
-    },
-  },
-  plugins: [nextCookies()],
-  secret: AUTH_SECRET,
-  socialProviders:
-    GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
-      ? {
-          google: {
-            clientId: GOOGLE_CLIENT_ID,
-            clientSecret: GOOGLE_CLIENT_SECRET,
+    databaseHooks: {
+      session: {
+        create: {
+          after: async (session) => {
+            await markLastLogin(session.userId);
           },
+        },
+      },
+      user: {
+        create: {
+          after: async (user) => {
+            await upsertProfileCompatibilityRecord({
+              email: user.email,
+              image: user.image,
+              name: user.name,
+              privacyAcceptedAt: normalizeLegalAcceptanceTimestamp(
+                user.privacyAcceptedAt,
+              ),
+              termsAcceptedAt: normalizeLegalAcceptanceTimestamp(
+                user.termsAcceptedAt,
+              ),
+              userId: user.id,
+            });
+          },
+        },
+        update: {
+          after: async (user) => {
+            await upsertProfileCompatibilityRecord({
+              email: user.email,
+              image: user.image,
+              name: user.name,
+              userId: user.id,
+            });
+          },
+        },
+      },
+    },
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 8,
+      resetPasswordTokenExpiresIn: 60 * 60,
+      sendResetPassword: async ({ user, url }) => {
+        try {
+          await sendResetPasswordEmail({
+            email: user.email,
+            name: user.name,
+            url,
+          });
+        } catch (error) {
+          // Better Auth keeps the response generic for unknown and known
+          // emails; preserve that contract while recording delivery
+          // failures for ops.
+          logger.error({ err: error }, "Password reset email delivery failed");
+          throw error;
         }
-      : undefined,
-  trustedOrigins: [AUTH_ORIGIN],
-});
+      },
+    },
+    plugins: [nextCookies()],
+    secret: AUTH_SECRET,
+    socialProviders:
+      GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
+        ? {
+            google: {
+              clientId: GOOGLE_CLIENT_ID,
+              clientSecret: GOOGLE_CLIENT_SECRET,
+            },
+          }
+        : undefined,
+    trustedOrigins: [AUTH_ORIGIN],
+  });
+}
+
+let cachedAuth: ReturnType<typeof buildAuth> | undefined;
+
+/**
+ * Lazily constructs and caches the Better Auth instance for this process.
+ *
+ * This is deferred rather than built at module load so that `next build`'s
+ * page-data collection phase — which imports every route module (and
+ * therefore this one) without a real runtime environment — does not require
+ * `BETTER_AUTH_SECRET` or a live database pool to be present. The instance
+ * is built once, on first actual use at request time, and reused after that.
+ *
+ * Returns:
+ * - The process-wide Better Auth instance.
+ *
+ * Throws:
+ * - `Error` when `BETTER_AUTH_SECRET` is not configured.
+ */
+export function getAuth() {
+  if (!cachedAuth) {
+    cachedAuth = buildAuth();
+  }
+
+  return cachedAuth;
+}

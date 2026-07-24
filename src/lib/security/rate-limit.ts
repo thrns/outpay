@@ -395,26 +395,11 @@ export function getInMemoryRateLimitStore() {
   return inMemoryRateLimitStore;
 }
 
-/**
- * Extracts the most trustworthy client IP available from the request headers.
- *
- * Parameters:
- * - request: Incoming route-handler request.
- *
- * Returns:
- * - Normalized client IP string, or `unknown` when no proxy headers exist.
- */
-export function getClientIp(request: Request) {
-  const forwardedFor = request.headers.get("x-forwarded-for");
-  const firstForwardedIp = forwardedFor?.split(",")[0]?.trim();
-
-  return (
-    firstForwardedIp ||
-    request.headers.get("cf-connecting-ip")?.trim() ||
-    request.headers.get("x-real-ip")?.trim() ||
-    "unknown"
-  );
-}
+// Re-exported for existing call sites; the canonical implementation and its
+// header trust-order rationale live in `./client-ip` so every part of the
+// app (rate limiting, the Alchemy webhook route, and Better Auth's own IP
+// config) shares one definition instead of drifting independently.
+export { getClientIp } from "./client-ip";
 
 /**
  * Builds a stable rate-limit key from a caller scope and optional resource id.

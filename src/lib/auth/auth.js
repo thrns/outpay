@@ -1,1 +1,1 @@
-export { auth } from "./index";
+export { getAuth } from "./index";

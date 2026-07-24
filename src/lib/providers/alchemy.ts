@@ -7,40 +7,70 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { isAddress } from "viem";
 import { parseRetryAfterMs } from "./retry-after";
 
-const ALCHEMY_BASE_RPC_URL = process.env.ALCHEMY_BASE_RPC_URL?.trim();
 const ALCHEMY_WEBHOOK_SIGNING_KEY =
   process.env.ALCHEMY_WEBHOOK_SIGNING_KEY?.trim();
 const ALCHEMY_NOTIFY_WEBHOOK_ID = process.env.ALCHEMY_NOTIFY_WEBHOOK_ID?.trim();
 const ALCHEMY_AUTH_TOKEN = process.env.ALCHEMY_AUTH_TOKEN?.trim();
-const ALCHEMY_NOTIFY_API_BASE_URL =
-  process.env.ALCHEMY_NOTIFY_API_BASE_URL?.trim() ||
-  "https://dashboard.alchemy.com/api";
-const ALCHEMY_RPC_TIMEOUT_MS = Number.parseInt(
-  process.env.RPC_TIMEOUT_MS?.trim() || "8000",
-  10,
-);
 
-if (!ALCHEMY_BASE_RPC_URL) {
-  throw new Error("Alchemy RPC is not configured. Set ALCHEMY_BASE_RPC_URL.");
+interface AlchemyConfig {
+  baseRpcUrl: string;
+  notifyApiBaseUrl: string;
+  rpcTimeoutMs: number;
 }
 
-if (!URL.canParse(ALCHEMY_BASE_RPC_URL)) {
-  throw new Error("ALCHEMY_BASE_RPC_URL must be a valid absolute URL.");
-}
+let cachedAlchemyConfig: AlchemyConfig | undefined;
 
-if (!URL.canParse(ALCHEMY_NOTIFY_API_BASE_URL)) {
-  throw new Error("ALCHEMY_NOTIFY_API_BASE_URL must be a valid absolute URL.");
-}
+/**
+ * Lazily validates and caches the Alchemy RPC configuration.
+ *
+ * Deferred rather than read at module load so `next build`'s page-data
+ * collection phase (which imports every route module, including this one
+ * transitively, without a real runtime environment) does not require
+ * `ALCHEMY_BASE_RPC_URL` to be present. Configuration is validated once, on
+ * first actual RPC call at request/worker-startup time.
+ *
+ * Throws:
+ * - `Error` when `ALCHEMY_BASE_RPC_URL`/`ALCHEMY_NOTIFY_API_BASE_URL`/
+ *   `RPC_TIMEOUT_MS` are missing or malformed.
+ */
+function getAlchemyConfig(): AlchemyConfig {
+  if (cachedAlchemyConfig) {
+    return cachedAlchemyConfig;
+  }
 
-if (!Number.isInteger(ALCHEMY_RPC_TIMEOUT_MS) || ALCHEMY_RPC_TIMEOUT_MS <= 0) {
-  throw new Error("RPC_TIMEOUT_MS must be a positive integer.");
-}
+  const baseRpcUrl = process.env.ALCHEMY_BASE_RPC_URL?.trim();
+  const notifyApiBaseUrl =
+    process.env.ALCHEMY_NOTIFY_API_BASE_URL?.trim() ||
+    "https://dashboard.alchemy.com/api";
+  const rpcTimeoutMs = Number.parseInt(
+    process.env.RPC_TIMEOUT_MS?.trim() || "8000",
+    10,
+  );
 
-const ALCHEMY_CONFIG = {
-  baseRpcUrl: ALCHEMY_BASE_RPC_URL,
-  notifyApiBaseUrl: `${ALCHEMY_NOTIFY_API_BASE_URL.replace(/\/+$/u, "")}/`,
-  rpcTimeoutMs: ALCHEMY_RPC_TIMEOUT_MS,
-} as const;
+  if (!baseRpcUrl) {
+    throw new Error("Alchemy RPC is not configured. Set ALCHEMY_BASE_RPC_URL.");
+  }
+
+  if (!URL.canParse(baseRpcUrl)) {
+    throw new Error("ALCHEMY_BASE_RPC_URL must be a valid absolute URL.");
+  }
+
+  if (!URL.canParse(notifyApiBaseUrl)) {
+    throw new Error("ALCHEMY_NOTIFY_API_BASE_URL must be a valid absolute URL.");
+  }
+
+  if (!Number.isInteger(rpcTimeoutMs) || rpcTimeoutMs <= 0) {
+    throw new Error("RPC_TIMEOUT_MS must be a positive integer.");
+  }
+
+  cachedAlchemyConfig = {
+    baseRpcUrl,
+    notifyApiBaseUrl: `${notifyApiBaseUrl.replace(/\/+$/u, "")}/`,
+    rpcTimeoutMs,
+  };
+
+  return cachedAlchemyConfig;
+}
 
 export interface AlchemyWebhookRegistrationResult {
   addressCount: number;
@@ -140,7 +170,8 @@ export async function alchemyRpcRequest<T>(
   method: string,
   params: readonly unknown[] = [],
 ): Promise<T> {
-  const response = await fetch(ALCHEMY_CONFIG.baseRpcUrl, {
+  const alchemyConfig = getAlchemyConfig();
+  const response = await fetch(alchemyConfig.baseRpcUrl, {
     body: JSON.stringify({
       id: Date.now(),
       jsonrpc: "2.0",
@@ -151,7 +182,7 @@ export async function alchemyRpcRequest<T>(
       "content-type": "application/json",
     },
     method: "POST",
-    signal: AbortSignal.timeout(ALCHEMY_CONFIG.rpcTimeoutMs),
+    signal: AbortSignal.timeout(alchemyConfig.rpcTimeoutMs),
   });
 
   if (!response.ok) {
@@ -209,8 +240,9 @@ export async function addAlchemyWebhookAddresses(
     throw new Error("At least one wallet address is required.");
   }
 
+  const alchemyConfig = getAlchemyConfig();
   const response = await fetch(
-    new URL("update-webhook-addresses", ALCHEMY_CONFIG.notifyApiBaseUrl),
+    new URL("update-webhook-addresses", alchemyConfig.notifyApiBaseUrl),
     {
       body: JSON.stringify({
         // Alchemy's API rejects the request with "Missing required fields"
@@ -230,7 +262,7 @@ export async function addAlchemyWebhookAddresses(
         "x-alchemy-token": getAlchemyAuthToken(),
       },
       method: "PATCH",
-      signal: AbortSignal.timeout(ALCHEMY_CONFIG.rpcTimeoutMs),
+      signal: AbortSignal.timeout(alchemyConfig.rpcTimeoutMs),
     },
   );
 
